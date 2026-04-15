@@ -5,10 +5,6 @@ import matplotlib.ticker as ticker
 import seaborn as sns
 import numpy as np
 sns.set_theme(style="ticks")
-plt.rcParams['pdf.fonttype'] = 42
-plt.rcParams['ps.fonttype'] = 42
-plt.rcParams['font.family'] = 'sans-serif'
-plt.rcParams['font.sans-serif'] = ['Helvetica']
 
 def combine_all_files_in(directory):
 	files = [f for f in os.listdir(directory) if f.endswith(".csv")]

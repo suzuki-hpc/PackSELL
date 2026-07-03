@@ -354,8 +354,7 @@ struct doubleish<uint32_t> {
     int exp;
     frexp(val, &exp);
     auto scale = ldexp(1.0, exp - 20 + bit);
-    auto _val =
-        std::bit_cast<uint64_t>(std::round(val / scale) * scale) >> 32;
+    auto _val = std::bit_cast<uint64_t>(std::round(val / scale) * scale) >> 32;
     auto v = (static_cast<uint32_t>(_val) >> (bit + 1)) << (bit + 1);
     return v | delta << 1 | 0x00000001;
   }
@@ -461,16 +460,16 @@ pack_t<V, I, S> csr_to_packcsr(const CSR<T, host, I, S> &A, uint8_t bit) {
   using idx_t = I;
   using srl_t = S;
   idx_t left = 0;
+  word_t effect_limit = V::effect_limit(bit);
+  word_t limit = V::limit();
+  auto rrptr = vector<srl_t, host>(A.nrows() + 1);
+  rrptr[0] = 0;
+
 #pragma omp parallel for reduction(max : left)
   for (idx_t i = 0; i < A.nrows(); i++) {
     auto l = i - A.col[A.rptr[i]];
     left = (left < l) ? l : left;
   }
-
-  word_t effect_limit = V::effect_limit(bit);
-  word_t limit = V::limit();
-  auto rrptr = vector<srl_t, host>(A.nrows() + 1);
-
 #pragma omp parallel for
   for (idx_t i = 0; i < A.nrows(); i++) {
     auto id = i / 256 * 256;
@@ -491,9 +490,7 @@ pack_t<V, I, S> csr_to_packcsr(const CSR<T, host, I, S> &A, uint8_t bit) {
     }
   }
 
-  for (idx_t i = 0; i < A.nrows(); i++)
-    rrptr[i + 1] = rrptr[i + 1] + rrptr[i];
-
+  scan::inclusive(rrptr.raw(), A.nrows() + 1);
   auto delta = vector<word_t, host>(rrptr[A.nrows()]);
 
 #pragma omp parallel for

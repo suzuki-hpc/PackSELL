@@ -36,8 +36,15 @@ int main(int, char const *argv[]) {
   using ctype = float;
   std::string method = "cubsr" + std::to_string(BB) + "-16";
 
-  auto _A = cuBSR<BB, BB, double, host>(data);
+  auto t = timer();
+  t.tick();
+  auto _A = cuBSR<BB, BB, dtype, host>(data);
+  t.tock();
+
+  cudaFree(0);
+  t.tick();
   auto cuA = cuBSR<BB, BB, dtype, device>(_A);
+  t.tock();
 
   auto nrows = _A.nrows();
   auto ncols = _A.ncols();
@@ -66,13 +73,14 @@ int main(int, char const *argv[]) {
   cusparseCreateDnVec(&vecX, ncols, in.raw(), DTYPE);
   cusparseCreateDnVec(&vecY, nrows, out.raw(), OTYPE);
 
+  t.tick();
   cusparseSpMV_bufferSize(handle, CUSPARSE_OPERATION_NON_TRANSPOSE, &alpha,
       matA, vecX, &beta, vecY, CYPE, CUSPARSE_SPMV_ALG_DEFAULT, &bufferSize);
   cudaMalloc(&dBuffer, bufferSize);
   cusparseSpMV_preprocess(handle, CUSPARSE_OPERATION_NON_TRANSPOSE, &alpha,
       matA, vecX, &beta, vecY, CYPE, CUSPARSE_SPMV_ALG_DEFAULT, dBuffer);
-
-  auto t = timer();
+  cudaDeviceSynchronize();
+  t.tock();
 
   for (int k = 0; k < warmup; k++)
     cusparseSpMV(handle, CUSPARSE_OPERATION_NON_TRANSPOSE, &alpha, matA, vecX,
@@ -86,7 +94,12 @@ int main(int, char const *argv[]) {
   cudaDeviceSynchronize();
   t.tock();
 
-  double elaps = t.durations[0].count();
+  double elaps_sigma = 0.;
+  double elaps_conv = t.durations[0].count();
+  double elaps_c2g = t.durations[1].count();
+  double elaps_opt = t.durations[2].count();
+  double elaps_sum = elaps_sigma + elaps_conv + elaps_c2g + elaps_opt;
+  double elaps = t.durations[3].count();
 
   auto hin = vector<double, host>(in);
   auto hout1 = vector<double, host>(nrows);
@@ -125,7 +138,8 @@ int main(int, char const *argv[]) {
   double gflops = (double)data.val.shape(0) * 2 * iter / elaps / 1e9;
 
   print_csv(std::cout, filename, data.nrows(), data.ncols(), data.val.shape(0),
-      cuA.val.shape(0), method, 1, 0, elaps, gflops, gback / 10);
+      cuA.val.shape(0), method, 1, 0, elaps, gflops, gback / 10, elaps_c2g,
+      elaps_sigma, elaps_conv, elaps_opt, elaps_sum);
 
   return 0;
 }

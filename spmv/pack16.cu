@@ -1,4 +1,5 @@
 #include "senk/core/csv.hpp"
+#include "senk/core/scan.hpp"
 #include "senk/core/timer.hpp"
 
 #include "senk/matrix/csr.hpp"
@@ -40,62 +41,84 @@ int main(int, char const *argv[]) {
   using otype = half;
   std::string method = "pack16";
 
-  auto B = PackCSR<halfish<uint32_t>, host>(data, bit);
+  auto t = timer();
 
-  auto p = Permutation<host>(B.nrows());
+  t.tick();
+  auto B = PackCSR<halfish<uint32_t>, host>(data, bit);
+  t.tock();
+
+  t.tick();
+  auto p = Permutation<host>(B.nrows()).iota(0);
   auto pt = Permutation<host>(B.nrows());
   {
-    auto card = std::vector<std::pair<int, int>>(B.nrows());
-#pragma omp parallel for
-    for (int i = 0; i < B.nrows(); i++)
-      card[i] = {B.rptr[i + 1] - B.rptr[i], i};
-#pragma omp parallel for
-    for (int i = 0; i < B.nrows(); i += sigma) {
-      auto strt = card.begin() + i;
-      auto end =
-          (i + sigma < B.nrows()) ? card.begin() + i + sigma : card.end();
-      std::stable_sort(strt, end,
-          [](auto left, auto right) { return left.first > right.first; });
-    }
-#pragma omp parallel for
-    for (int i = 0; i < B.nrows(); i++) {
-      p[i] = card[i].second;
-      pt[p[i]] = i;
-    }
-
     auto t_rptr = vector<serial_t, host>(B.nrows() + 1);
     auto t_delta = vector<uint32_t, host>(B.val.shape(0));
-    index_t nnz = 0;
-    t_rptr[0] = nnz;
-    for (index_t i = 0; i < B.nrows(); ++i) {
-      auto row = p[i];
-      for (index_t j = B.rptr[row]; j < B.rptr[row + 1]; ++j)
-        t_delta[nnz++] = B.val[j];
-      t_rptr[i + 1] = nnz;
+    const index_t nrows = B.nrows();
+    auto card = vector<index_t, host>(B.nrows());
+#pragma omp parallel for
+    for (int i = 0; i < B.nrows(); i++)
+      card[i] = B.rptr[i + 1] - B.rptr[i];
+#pragma omp parallel for
+    for (int i = 0; i < B.nrows(); i += sigma) {
+      auto strt = i;
+      auto end = (i + sigma < B.nrows()) ? i + sigma : B.nrows();
+      sort::pack_sort<sort::order::desc>(strt, end, card.raw(), p.raw());
     }
-    B.val.copy(t_delta);
-    B.rptr.copy(t_rptr);
-  }
+#pragma omp parallel for
+    for (int i = 0; i < B.nrows(); i++)
+      pt[p[i]] = i;
 
-  auto A = cuPackSELL<32, halfish<uint32_t>, device>(B);
+    t_rptr[0] = 0;
+#pragma omp parallel for
+    for (index_t i = 0; i < nrows; ++i) {
+      auto row = p[i];
+      t_rptr[i + 1] = B.rptr[row + 1] - B.rptr[row];
+    }
+
+    scan::inclusive(t_rptr.raw(), nrows + 1);
+
+#pragma omp parallel for
+    for (index_t i = 0; i < B.nrows(); i++) {
+      auto row = p[i];
+      auto offset = t_rptr[i];
+      auto s = B.rptr[row];
+      for (index_t j = B.rptr[row]; j < B.rptr[row + 1]; ++j)
+        t_delta[offset + j - s] = B.val[j];
+    }
+    B.val = t_delta;
+    B.rptr = t_rptr;
+  }
+  t.tock();
+
+  t.tick();
+  auto _A = cuPackSELL<32, halfish<uint32_t>, host>(B);
+  t.tock();
+
+  cudaFree(0);
+  t.tick();
+  auto A = cuPackSELL<32, halfish<uint32_t>, device>(_A);
+  t.tock();
 
   auto din = vector<half, host>(ncols).random(std::mt19937_64(0), -1, 1);
   auto in = vector<dtype, device>(ncols).copy(din);
   auto out = vector<otype, device>(nrows);
 
-  auto t = timer();
   for (int k = 0; k < warmup; k++)
     A.apply(in, out);
   cudaDeviceSynchronize();
 
   t.tick();
-  for (int k = 0; k < iter; k++) {
+  for (int k = 0; k < iter; k++)
     A.apply(in, out);
-  }
   cudaDeviceSynchronize();
   t.tock();
 
-  double elaps = t.durations[0].count();
+  double elaps_opt = t.durations[0].count();
+  double elaps_sigma = t.durations[1].count();
+  double elaps_conv = t.durations[2].count();
+  double elaps_c2g = t.durations[3].count();
+  double elaps_sum = elaps_sigma + elaps_conv + elaps_c2g + elaps_opt;
+  double elaps = t.durations[4].count();
 
   auto hin = vector<double, host>(in);
   auto hout1 = vector<double, host>(nrows);
@@ -134,7 +157,8 @@ int main(int, char const *argv[]) {
   double gflops = (double)data.val.shape(0) * 2 * iter / elaps / 1e9;
 
   print_csv(std::cout, filename, data.nrows(), data.ncols(), data.val.shape(0),
-      A.val.shape(0), method, sigma, bit, elaps, gflops, gback / 10);
+      A.val.shape(0), method, sigma, bit, elaps, gflops, gback / 10, elaps_c2g,
+      elaps_sigma, elaps_conv, elaps_opt, elaps_sum);
 
   return 0;
 }

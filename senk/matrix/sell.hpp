@@ -4,6 +4,7 @@
 #include "senk/core/tools.hpp"
 
 #include "senk/core/io.hpp"
+#include "senk/core/scan.hpp"
 #include "senk/core/tensor.hpp"
 #include "senk/matrix/base.hpp"
 #include "senk/models.hpp"
@@ -349,7 +350,6 @@ std::tuple<vector<T, host>, vector<I, host>, vector<S, host>> csr_to_cusell(
   using srl_t = S;
   auto nrows = in.nrows();
   auto n_slice = (nrows + w - 1) / w;
-  srl_t nnz = 0;
   auto sptr = vector<srl_t, host>(n_slice + 1);
   sptr[0] = 0;
 
@@ -364,12 +364,9 @@ std::tuple<vector<T, host>, vector<I, host>, vector<S, host>> csr_to_cusell(
     sptr[i / w + 1] = row_max * w;
   }
 
-#pragma omp parallel for reduction(inscan, + : nnz)
-  for (idx_t i = 0; i < n_slice + 1; i++) {
-    nnz += sptr[i];
-#pragma omp scan inclusive(nnz)
-    sptr[i] = nnz;
-  }
+  srl_t nnz;
+  scan::inclusive(sptr.raw(), n_slice + 1);
+  nnz = sptr[n_slice];
 
   auto val = vector<val_t, host>(nnz);
   auto col = vector<idx_t, host>(nnz).fill(-1);
@@ -378,19 +375,24 @@ std::tuple<vector<T, host>, vector<I, host>, vector<S, host>> csr_to_cusell(
     col[pos] = c;
   };
 
-  // #pragma omp parallel for
-  for (idx_t i = 0; i < nrows; i += w) {
-    auto s_id = i / w;
-    auto t_w = (nrows % w != 0 && s_id == n_slice - 1) ? nrows % w : w;
-    auto row_max = (sptr[s_id + 1] - sptr[s_id]) / w;
-    if constexpr (align == impl::sell_align::left) {
-      idx_t offset = sptr[s_id];
+  if constexpr (align == impl::sell_align::left) {
+#pragma omp parallel for
+    for (idx_t i = 0; i < nrows; i += w) {
+      auto s_id = i / w;
+      auto t_w = (nrows % w != 0 && s_id == n_slice - 1) ? nrows % w : w;
+      auto off = sptr[s_id];
       for (uint16_t j = 0; j < t_w; ++j) {
         idx_t cnt = 0;
         for (auto k = in.rptr[i + j]; k < in.rptr[i + j + 1]; ++k, ++cnt)
-          assign(offset + cnt * w + j, in.val[k], in.col[k]);
+          assign(off + cnt * w + j, in.val[k], in.col[k]);
       }
-    } else {
+    }
+  } else {
+#pragma omp parallel for
+    for (idx_t i = 0; i < nrows; i += w) {
+      auto s_id = i / w;
+      auto t_w = (nrows % w != 0 && s_id == n_slice - 1) ? nrows % w : w;
+      auto row_max = (sptr[s_id + 1] - sptr[s_id]) / w;
       idx_t offset = sptr[s_id];
       for (uint16_t j = 0; j < t_w; ++j) {
         idx_t cnt = 0;
@@ -408,7 +410,9 @@ template <typename loc_t, typename val_t, typename idx_t, typename srl_t,
 void cusell_apply_impl(const idx_t _nrows, const idx_t nrows, const uint16_t w,
     const val_t *val, const idx_t *col, const srl_t *sptr, const in_t *in,
     out_t *out) {
-  using tmp_t = decltype(std::declval<in_t>() * std::declval<val_t>());
+  using tmp_t = std::conditional_t<std::is_same_v<in_t, half> &&
+                                       std::is_same_v<val_t, half>,
+      float, decltype(std::declval<in_t>() * std::declval<val_t>())>;
   kernel<loc_t>::parallel(_nrows, [=] SENK_LOC(idx_t i) {
     idx_t sid = i / w;
     auto myid = i % w;
@@ -419,8 +423,8 @@ void cusell_apply_impl(const idx_t _nrows, const idx_t nrows, const uint16_t w,
     for (idx_t j = 0; j < size; j++) {
       auto c = col[offset];
       auto v = val[offset];
-      if (c != -1)
-        tmp += v * in[c];
+      auto x = (c != -1) ? in[c] : in_t{0.};
+      tmp += static_cast<tmp_t>(v) * x;
       offset += w;
     }
     if (i < nrows)
@@ -433,7 +437,9 @@ template <typename loc_t, typename val_t, typename idx_t, typename srl_t,
 void cusell_residual_impl(const idx_t _nrows, const idx_t nrows,
     const uint16_t w, const val_t *val, const idx_t *col, const srl_t *sptr,
     const rhs_t *rhs, const in_t *in, out_t *out) {
-  using tmp_t = decltype(std::declval<in_t>() * std::declval<val_t>());
+  using tmp_t = std::conditional_t<std::is_same_v<in_t, half> &&
+                                       std::is_same_v<val_t, half>,
+      float, decltype(std::declval<in_t>() * std::declval<val_t>())>;
   kernel<loc_t>::parallel(_nrows, [=] SENK_LOC(idx_t i) {
     idx_t sid = i / w;
     auto myid = i % w;
@@ -445,7 +451,7 @@ void cusell_residual_impl(const idx_t _nrows, const idx_t nrows,
       auto c = col[offset];
       auto v = val[offset];
       if (c != -1)
-        tmp += v * in[c];
+        tmp += static_cast<tmp_t>(v) * in[c];
       offset += w;
     }
     if (i < nrows)

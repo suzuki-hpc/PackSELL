@@ -4,6 +4,7 @@
 #include "senk/core/tools.hpp"
 
 #include "senk/core/io.hpp"
+#include "senk/core/scan.hpp"
 #include "senk/core/tensor.hpp"
 #include "senk/matrix/base.hpp"
 #include "senk/models.hpp"
@@ -193,15 +194,18 @@ struct cuPackSELL : public has_val_t<typename V::val_t>,
   vector<srl_t, loc_t> sptr;
   uint8_t bit;
   int left;
+  idx_t _nrows;
 
   cuPackSELL(const PackCSR<V, host, I, S> &in)
       : cuPackSELL(impl::packcsr_to_cupacksell<w, V, I, S>(in), in.bit) {}
   template <typename T>
   cuPackSELL(const CSR<T, host, I, S> &in, uint8_t bit)
       : cuPackSELL(PackCSR<V, host, I, S>(in, bit)) {}
+  cuPackSELL(const cuPackSELL<w, V, host, I, S> &in)
+      : attr(in.attr), shape(in.shape), val(in.val), sptr(in.sptr), bit(in.bit),
+        left(in.left), _nrows(in._nrows) {}
 
 private:
-  idx_t _nrows;
   cuPackSELL(impl::pack_t<V, I, S> &&t, uint8_t bit)
       : attr(std::get<0>(t)), shape(std::get<1>(t)), val(std::get<2>(t)),
         sptr(std::get<3>(t)), bit(bit), left(std::get<4>(t)),
@@ -596,7 +600,6 @@ pack_t<V, I, S> packcsr_to_cupacksell(const PackCSR<V, host, I, S> &in) {
 
   auto nrows = in.nrows();
   auto n_slice = (nrows + w - 1) / w;
-  srl_t nnz = 0;
   auto sptr = vector<srl_t, host>(n_slice + 1);
   sptr[0] = 0;
 
@@ -611,22 +614,18 @@ pack_t<V, I, S> packcsr_to_cupacksell(const PackCSR<V, host, I, S> &in) {
     sptr[i / w + 1] = row_max * w;
   }
 
-#pragma omp parallel for reduction(inscan, + : nnz)
-  for (idx_t i = 0; i < n_slice + 1; i++) {
-    nnz += sptr[i];
-#pragma omp scan inclusive(nnz)
-    sptr[i] = nnz;
-  }
+  srl_t nnz;
+  scan::inclusive(sptr.raw(), n_slice + 1);
+  nnz = sptr[n_slice];
 
-  auto delta = vector<word_t, host>(nnz).fill(0);
+  auto delta = vector<word_t, host>(nnz);
   auto assign = [&](auto pos, auto del) mutable { delta[pos] = del; };
 
 #pragma omp parallel for
   for (idx_t i = 0; i < nrows; i += w) {
     auto s_id = i / w;
     auto t_w = (nrows % w != 0 && i / w == n_slice - 1) ? nrows % w : w;
-    // auto row_max = (sptr[s_id + 1] - sptr[s_id]) / w;
-    srl_t off = sptr[s_id];
+    auto off = sptr[s_id];
     for (uint16_t j = 0; j < t_w; ++j) {
       idx_t cnt = 0;
       for (idx_t k = in.rptr[i + j]; k < in.rptr[i + j + 1]; ++k, ++cnt)

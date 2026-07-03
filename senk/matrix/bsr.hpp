@@ -3,6 +3,7 @@
 
 #include "senk/core/tools.hpp"
 
+#include "senk/core/scan.hpp"
 #include "senk/core/tensor.hpp"
 #include "senk/matrix/base.hpp"
 #include "senk/matrix/csr.hpp"
@@ -116,8 +117,9 @@ struct cuBSR : public has_val_t<T>,
   friend struct model::is_operator<BSR<bnl, bnw, T, L, I, S>>;
 
 private:
+  template <typename T2>
   explicit cuBSR(const attribute &attr,
-      std::tuple<I, I, vector<T, host>, vector<I, host>, vector<S, host>> &&t)
+      std::tuple<I, I, vector<T2, host>, vector<I, host>, vector<S, host>> &&t)
       : attr(attr), shape({std::get<0>(t), std::get<1>(t)}),
         val(std::get<2>(t)), col(std::get<3>(t)), rptr(std::get<4>(t)) {}
 };
@@ -205,35 +207,37 @@ auto csr_to_cubcsr(const CSR<T, host, I, S> &in, uint16_t bnl, uint16_t bnw) {
   using val_t = T;
   using srl_t = S;
   const auto area = bnl * bnw;
-  auto nrows = in.nrows();
-  auto ncols = in.ncols();
-  auto bnrows = (nrows + bnl - 1) / bnl;
-  auto bncols = (ncols + bnl - 1) / bnw;
-  auto _nrows = bnrows * bnl;
-  auto _ncols = bncols * bnw;
+  const auto nrows = in.nrows();
+  const auto ncols = in.ncols();
+  const auto bnrows = (nrows + bnl - 1) / bnl;
+  const auto bncols = (ncols + bnw - 1) / bnw;
+  const auto _nrows = bnrows * bnl;
+  const auto _ncols = bncols * bnw;
 
   auto brptr = vector<srl_t, host>(bnrows + 1);
-
-  srl_t cnt = 0;
-  brptr[0] = cnt;
-  auto ptr = vector<srl_t, host>(bnl);
-  for (idx_t i = 0; i < nrows; i += bnl) {
-    auto _bnl = (i + bnl < nrows) ? bnl : nrows - i;
-    for (uint16_t j = 0; j < _bnl; j++)
-      ptr[j] = in.rptr[i + j];
+  brptr[0] = 0;
+#pragma omp parallel for
+  for (idx_t bi = 0; bi < bnrows; bi++) {
+    idx_t ptr[bnl] = {};
+    srl_t cnt = 0;
+    for (uint16_t j = 0; j < bnl; j++) {
+      auto i = bi * bnl + j;
+      ptr[j] = (i >= nrows || in.rptr[i + 1] == in.rptr[i]) ? -1 : in.rptr[i];
+    }
     while (true) {
-      idx_t min = _ncols;
-      for (uint16_t j = 0; j < _bnl; j++)
+      auto min = ncols;
+      for (uint16_t j = 0; j < bnl; j++)
         if (ptr[j] != -1 && in.col[ptr[j]] < min)
           min = in.col[ptr[j]];
-      if (min == _ncols)
+      if (min == ncols)
         break;
-      for (uint16_t j = 0; j < _bnl; j++) {
+      for (uint16_t j = 0; j < bnl; j++) {
+        auto i = bi * bnl + j;
         if (ptr[j] == -1)
           continue;
         while (in.col[ptr[j]] / bnw == min / bnw) {
           ++ptr[j];
-          if (ptr[j] >= in.rptr[i + j + 1]) {
+          if (ptr[j] >= in.rptr[i + 1]) {
             ptr[j] = -1;
             break;
           }
@@ -241,31 +245,38 @@ auto csr_to_cubcsr(const CSR<T, host, I, S> &in, uint16_t bnl, uint16_t bnw) {
       }
       cnt++;
     }
-    brptr[i / bnl + 1] = cnt;
+    brptr[bi + 1] = cnt;
   }
-  auto bval = vector<val_t, host>(cnt * area);
-  auto bidx = vector<idx_t, host>(cnt);
-  cnt = 0;
-  for (idx_t i = 0; i < nrows; i += bnl) {
-    auto _bnl = (i + bnl < nrows) ? bnl : nrows - i;
-    for (uint16_t j = 0; j < _bnl; j++)
-      ptr[j] = in.rptr[i + j];
+
+  scan::inclusive(brptr.raw(), bnrows + 1);
+
+  auto bval = vector<val_t, host>(brptr[bnrows] * area);
+  auto bidx = vector<idx_t, host>(brptr[bnrows]);
+
+#pragma omp parallel for
+  for (idx_t bi = 0; bi < bnrows; bi++) {
+    idx_t ptr[bnl] = {};
+    srl_t cnt = brptr[bi];
+    for (uint16_t j = 0; j < bnl; j++) {
+      auto i = bi * bnl + j;
+      ptr[j] = (i >= nrows || in.rptr[i + 1] == in.rptr[i]) ? -1 : in.rptr[i];
+    }
     while (true) {
-      int min = _ncols;
-      for (uint16_t j = 0; j < _bnl; j++) {
+      auto min = ncols;
+      for (uint16_t j = 0; j < bnl; j++) {
         if (ptr[j] != -1 && in.col[ptr[j]] < min)
           min = in.col[ptr[j]];
       }
-      if (min == _ncols)
+      if (min == ncols)
         break;
-      for (uint16_t j = 0; j < _bnl; j++) {
+      for (uint16_t j = 0; j < bnl; j++) {
+        auto i = bi * bnl + j;
         if (ptr[j] == -1)
           continue;
         while (in.col[ptr[j]] / bnw == min / bnw) {
           const idx_t off = in.col[ptr[j]] % bnw;
-          bval[cnt * area + off * bnl + j] = in.val[ptr[j]];
-          ++ptr[j];
-          if (ptr[j] >= in.rptr[i + j + 1]) {
+          bval[cnt * area + off * bnl + j] = in.val[ptr[j]++];
+          if (ptr[j] >= in.rptr[i + 1]) {
             ptr[j] = -1;
             break;
           }
@@ -275,6 +286,7 @@ auto csr_to_cubcsr(const CSR<T, host, I, S> &in, uint16_t bnl, uint16_t bnw) {
       cnt++;
     }
   }
+
   return std::make_tuple(_nrows, _ncols, bval, bidx, brptr);
 }
 

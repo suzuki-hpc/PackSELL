@@ -728,8 +728,8 @@ template <class V, typename loc_t, typename word_t, typename idx_t,
 void cupacksell_apply_impl(const idx_t _nrows, const idx_t nrows,
     const uint8_t m, const int left, const uint16_t w, const word_t *delta,
     const srl_t *sptr, const in_t *in, out_t *out) {
-  using tmp_t =
-      decltype(std::declval<in_t>() * std::declval<typename V::val_t>());
+  using val_t = typename V::val_t;
+  using tmp_t = decltype(std::declval<in_t>() * std::declval<val_t>());
   kernel<loc_t>::parallel(_nrows, [=] SENK_LOC(idx_t i) {
     auto id = i / 256 * 256;
     uint32_t col = (left < id) ? id - left : 0;
@@ -739,10 +739,43 @@ void cupacksell_apply_impl(const idx_t _nrows, const idx_t nrows,
     auto size = (sptr[sid + 1] - strt) / w;
     auto tmp = static_cast<tmp_t>(0.);
     auto offset = strt + myid;
-    for (idx_t j = 0; j < size; j++, offset += w) {
-      auto [val, diff] = V::unpack(delta[offset], m);
-      col += diff;
-      tmp += val * in[col];
+    // for (idx_t j = 0; j < size; j++, offset += w) {
+    //   auto [val, diff] = V::unpack(delta[offset], m);
+    //   col += diff;
+    //   tmp += val * in[col];
+    // }
+    const int P = 3;
+    word_t p[P];
+    val_t v[P];
+    idx_t d[P];
+    in_t x[P];
+
+    if (size == 0) {
+    } else if (size == 1) {
+      p[0] = delta[offset];
+      std::tie(v[0], d[0]) = V::unpack(p[0], m);
+      x[0] = in[(col += d[0])];
+      tmp += v[0] * x[0];
+    } else {
+      p[0] = delta[offset];
+      std::tie(v[0], d[0]) = V::unpack(p[0], m);
+      x[0] = in[(col += d[0])];
+      p[1] = delta[(offset += w)];
+      std::tie(v[1], d[1]) = V::unpack(p[1], m);
+      x[1] = in[(col += d[1])];
+      for (idx_t j = 2; j < size; j++) {
+        offset += w;
+        p[2] = delta[offset];
+        std::tie(v[2], d[2]) = V::unpack(p[2], m);
+        x[2] = in[(col += d[2])];
+        tmp += v[0] * x[0];
+        v[0] = v[1];
+        v[1] = v[2];
+        x[0] = x[1];
+        x[1] = x[2];
+      }
+      tmp += v[0] * x[0];
+      tmp += v[1] * x[1];
     }
     if (i < nrows)
       out[i] = static_cast<out_t>(tmp);

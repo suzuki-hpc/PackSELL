@@ -52,29 +52,31 @@ int main(int, char const *argv[]) {
   auto pt = Permutation<host>(B.nrows());
   {
     auto t_rptr = vector<serial_t, host>(B.nrows() + 1);
+    t_rptr[0] = 0;
     auto t_delta = vector<uint32_t, host>(B.val.shape(0));
     const index_t nrows = B.nrows();
     auto card = vector<index_t, host>(B.nrows());
-#pragma omp parallel for
-    for (int i = 0; i < B.nrows(); i++)
-      card[i] = B.rptr[i + 1] - B.rptr[i];
-#pragma omp parallel for
-    for (int i = 0; i < B.nrows(); i += sigma) {
-      auto strt = i;
-      auto end = (i + sigma < B.nrows()) ? i + sigma : B.nrows();
-      sort::pack_sort<sort::order::desc>(strt, end, card.raw(), p.raw());
-    }
-#pragma omp parallel for
-    for (int i = 0; i < B.nrows(); i++)
-      pt[p[i]] = i;
 
-    t_rptr[0] = 0;
-#pragma omp parallel for
-    for (index_t i = 0; i < nrows; ++i) {
-      auto row = p[i];
-      t_rptr[i + 1] = B.rptr[row + 1] - B.rptr[row];
+#pragma omp parallel
+    {
+#pragma omp for
+      for (int i = 0; i < B.nrows(); i++)
+        card[i] = B.rptr[i + 1] - B.rptr[i];
+#pragma omp for
+      for (int i = 0; i < B.nrows(); i += sigma) {
+        auto strt = i;
+        auto end = (i + sigma < B.nrows()) ? i + sigma : B.nrows();
+        sort::pack_sort<sort::order::desc>(strt, end, card.raw(), p.raw());
+      }
+#pragma omp for
+      for (int i = 0; i < B.nrows(); i++)
+        pt[p[i]] = i;
+#pragma omp for
+      for (index_t i = 0; i < nrows; ++i) {
+        auto row = p[i];
+        t_rptr[i + 1] = B.rptr[row + 1] - B.rptr[row];
+      }
     }
-
     scan::inclusive(t_rptr.raw(), nrows + 1);
 
 #pragma omp parallel for

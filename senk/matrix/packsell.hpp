@@ -351,18 +351,13 @@ struct doubleish<uint32_t> {
   static inline word_t limit() { return (1u << 31) - 1u; }
   SENK_LOC static inline uint32_t pack(
       double val, uint32_t delta, uint8_t bit) {
-    auto max = (1u << bit) - 1u;
-    if (delta <= max) {
-      int exp;
-      frexp(val, &exp);
-      auto scale = ldexp(1.0, exp - 20 + bit);
-      auto _val =
-          std::bit_cast<uint64_t>(std::round(val / scale) * scale) >> 32;
-      auto v = (static_cast<uint32_t>(_val) >> (bit + 1)) << (bit + 1);
-      return v | delta << 1 | 0x00000001;
-    } else {
-      return delta << 1;
-    }
+    int exp;
+    frexp(val, &exp);
+    auto scale = ldexp(1.0, exp - 20 + bit);
+    auto _val =
+        std::bit_cast<uint64_t>(std::round(val / scale) * scale) >> 32;
+    auto v = (static_cast<uint32_t>(_val) >> (bit + 1)) << (bit + 1);
+    return v | delta << 1 | 0x00000001;
   }
   SENK_LOC static inline std::pair<double, uint32_t> unpack(
       uint32_t pep, uint8_t bit) {
@@ -382,17 +377,14 @@ struct floatish<uint32_t> {
   static inline word_t effect_limit(uint8_t bit) { return (1u << bit) - 1u; }
   static inline word_t limit() { return (1u << 31) - 1u; }
   SENK_LOC static inline uint32_t pack(float val, uint32_t delta, uint8_t bit) {
-    auto max = (1u << bit) - 1u;
-    if (delta <= max) {
-      int exp;
-      frexpf(val, &exp);
-      auto scale = ldexpf(1.0, exp - 24 + bit + 1);
-      auto _val = std::round(val / scale) * scale;
-      auto v = (std::bit_cast<uint32_t>(_val) >> (bit + 1)) << (bit + 1);
-      return v | delta << 1 | 0x00000001;
-    } else {
-      return delta << 1;
-    }
+    // int exp;
+    // frexpf(val, &exp);
+    // auto scale = ldexpf(1.0, exp - 24 + bit + 1);
+    // auto _val = std::round(val / scale) * scale;
+    // auto v = (std::bit_cast<uint32_t>(_val) >> (bit + 1)) << (bit + 1);
+    // return v | delta << 1 | 0x00000001;
+    auto v = (std::bit_cast<uint32_t>(val) >> (bit + 1)) << (bit + 1);
+    return v | delta << 1 | 0x00000001;
   }
   SENK_LOC static inline std::pair<float, uint32_t> unpack(
       uint32_t pep, uint8_t bit) {
@@ -413,24 +405,16 @@ struct halfish<uint32_t> {
   }
   static inline word_t limit() { return (1u << 31) - 1u; }
   SENK_LOC static inline uint32_t pack(val_t val, uint32_t delta, uint8_t bit) {
-    auto max = (1u << (15 + bit)) - 1u;
-    if (delta <= max) {
-      if (bit != 0) {
-        float f = (float)val;
-        int exp;
-        frexpf(f, &exp);
-        auto scale = ldexpf(1.0, exp - 11 + bit);
-        auto _val = static_cast<half>(std::round(f / scale) * scale);
-        auto v = uint32_t(std::bit_cast<uint16_t>(_val) >> (bit)) << (16 + bit);
-        return v | delta << 1 | 0x00000001;
-      } else {
-        auto _val = static_cast<half>(val);
-        auto v = uint32_t(std::bit_cast<uint16_t>(_val) >> (bit)) << (16 + bit);
-        return v | delta << 1 | 0x00000001;
-      }
-    } else {
-      return delta << 1;
-    }
+    // float f = (float)val;
+    // int exp;
+    // frexpf(f, &exp);
+    // auto scale = ldexpf(1.0, exp - 11 + bit);
+    // auto _val = static_cast<half>(std::round(f / scale) * scale);
+    // auto v = uint32_t(std::bit_cast<uint16_t>(_val) >> (bit)) << (16 + bit);
+    // return v | delta << 1 | 0x00000001;
+    auto _val = static_cast<half>(val);
+    auto v = uint32_t(std::bit_cast<uint16_t>(_val) >> (bit)) << (16 + bit);
+    return v | delta << 1 | 0x00000001;
   }
   SENK_LOC static inline std::pair<val_t, uint32_t> unpack(
       uint32_t pep, uint8_t bit) {
@@ -449,18 +433,13 @@ struct halfish<uint16_t> {
   static inline word_t effect_limit(uint8_t bit) { return (1u << bit) - 1u; }
   static inline word_t limit() { return (1u << 15) - 1u; }
   SENK_LOC static inline uint16_t pack(val_t val, uint16_t delta, uint8_t bit) {
-    auto max = (1u << bit) - 1u;
-    if (delta <= max) {
-      float f = (float)val;
-      int exp;
-      frexpf(f, &exp);
-      auto scale = ldexpf(1.0, exp - 11 + bit + 1);
-      auto _val = static_cast<half>(std::round(f / scale) * scale);
-      uint16_t v = (std::bit_cast<uint16_t>(_val) >> (bit + 1)) << (bit + 1);
-      return v | delta << 1 | 0x0001;
-    } else {
-      return delta << 1;
-    }
+    float f = (float)val;
+    int exp;
+    frexpf(f, &exp);
+    auto scale = ldexpf(1.0, exp - 11 + bit + 1);
+    auto _val = static_cast<half>(std::round(f / scale) * scale);
+    uint16_t v = (std::bit_cast<uint16_t>(_val) >> (bit + 1)) << (bit + 1);
+    return v | delta << 1 | 0x0001;
   }
   SENK_LOC static inline std::pair<val_t, uint16_t> unpack(
       uint16_t pep, uint8_t bit) {
@@ -524,12 +503,12 @@ pack_t<V, I, S> csr_to_packcsr(const CSR<T, host, I, S> &A, uint8_t bit) {
     auto ptr = rrptr[i];
     for (auto j = A.rptr[i]; j < A.rptr[i + 1]; j++) {
       while (std::cmp_less(prev + limit, A.col[j])) {
-        delta[ptr++] = V::pack(val_t(0.), limit, bit);
+        delta[ptr++] = limit << 1;
         prev += limit;
       }
       if (std::cmp_less(prev + effect_limit, A.col[j])) {
         word_t del = A.col[j] - prev;
-        delta[ptr++] = V::pack(val_t(0.), del, bit);
+        delta[ptr++] = del << 1;
         prev += del;
       }
       word_t del = A.col[j] - prev;

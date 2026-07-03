@@ -7,10 +7,11 @@
 Testing
 build
 senk/test/**/*.txt
-spmv/spmv16
-spmv/spmv32
+spmv/spmv16*
+spmv/spmv32*
 spmv/artwork/*.pdf
 krylov/f3r
 krylov/iocg
 krylov/artwork/*.pdf
 matrix/*.mtx
+log

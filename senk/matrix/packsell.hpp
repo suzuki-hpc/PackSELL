@@ -741,39 +741,28 @@ void cupacksell_apply_impl(const idx_t _nrows, const idx_t nrows,
     //   col += diff;
     //   tmp += val * in[col];
     // }
-    const int P = 3;
+    const int P = 2;
     word_t p[P];
     val_t v[P];
     idx_t d[P];
     in_t x[P];
 
     if (size == 0) {
-    } else if (size == 1) {
-      p[0] = delta[offset];
-      std::tie(v[0], d[0]) = V::unpack(p[0], m);
-      x[0] = in[(col += d[0])];
-      tmp += v[0] * x[0];
     } else {
       p[0] = delta[offset];
       std::tie(v[0], d[0]) = V::unpack(p[0], m);
       x[0] = in[(col += d[0])];
-      p[1] = delta[(offset += w)];
-      std::tie(v[1], d[1]) = V::unpack(p[1], m);
-      x[1] = in[(col += d[1])];
-      for (idx_t j = 2; j < size; j++) {
+      for (idx_t j = 1; j < size; j++) {
         offset += w;
-        p[2] = delta[offset];
-        std::tie(v[2], d[2]) = V::unpack(p[2], m);
-        x[2] = in[(col += d[2])];
+        p[1] = delta[offset];
+        std::tie(v[1], d[1]) = V::unpack(p[1], m);
+        x[1] = in[(col += d[1])];
         tmp += v[0] * x[0];
         v[0] = v[1];
-        v[1] = v[2];
         x[0] = x[1];
-        x[1] = x[2];
       }
       tmp += v[0] * x[0];
-      tmp += v[1] * x[1];
-    }
+    } 
     if (i < nrows)
       out[i] = static_cast<out_t>(tmp);
   });
